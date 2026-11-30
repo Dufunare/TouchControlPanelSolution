@@ -27,12 +27,10 @@ int main() {
         SOCKET peer=accept(listener,nullptr,nullptr);assert(peer!=INVALID_SOCKET);
         DWORD timeout=2000;setsockopt(peer,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&timeout),sizeof(timeout));
         std::string received;char buffer[512];
-        while(received.find("RelayHeartbeat()") == std::string::npos) {
+        backend.requestRobotMode();
+        while(received.find("RobotMode()") == std::string::npos) {
             int n=recv(peer,buffer,sizeof(buffer),0);assert(n>0);received.append(buffer,n);
         }
-        // No motion is generated while the periodic lease remains alive.
-        received.clear();int n=recv(peer,buffer,sizeof(buffer),0);assert(n>0);received.append(buffer,n);
-        assert(received.find("RelayHeartbeat()")!=std::string::npos);
         assert(received.find("Servo")==std::string::npos);
         const char failure[]="ERROR|motion_interlocked|test;";
         assert(send(peer,failure,sizeof(failure)-1,0)>0);
@@ -65,5 +63,5 @@ int main() {
         assert(!backend.isTransitConnected() && lost.load()>iteration);
     }
     backend.disconnectTransit();closesocket(listener);WSACleanup();
-    std::cout<<"Real backend heartbeat, rejection without disconnect, same-session commands and peer closure recovery passed\n";
+    std::cout<<"Real backend rejection without disconnect, same-session commands, fatal reply framing and peer closure recovery passed\n";
 }

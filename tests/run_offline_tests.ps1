@@ -6,7 +6,6 @@ $executables = @()
 foreach ($test in Get-ChildItem (Join-Path $PSScriptRoot '*_tests.cpp')) {
     $exe = Join-Path $outputDir ($test.BaseName + '.exe')
     $argsList = @('-std=c++17','-O0','-Wall','-Wextra',$test.FullName,'-o',$exe)
-    if ($test.BaseName -eq 'bounded_socket_tests') { $argsList += '-lws2_32' }
     & $Compiler @argsList
     if ($LASTEXITCODE -ne 0) { throw "Compile failed: $($test.Name)" }
     $executables += $exe
