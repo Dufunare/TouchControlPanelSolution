@@ -14,7 +14,12 @@ int main() {
     assert(listen(listener,2)==0);int size=sizeof(address);
     assert(getsockname(listener,reinterpret_cast<sockaddr*>(&address),&size)==0);
     touchpanel::CommunicationBackend backend;
-    std::atomic<int> lost{0};backend.setConnectionCallback([&](bool connected){if(!connected)++lost;});
+    std::atomic<int> lost{0},modeReplies{0},rejected{0};
+    backend.setConnectionCallback([&](bool connected){if(!connected)++lost;});
+    backend.setOperationCallback([&](const std::string& op,bool ok,const std::string&){
+        if(op=="RobotMode" && ok)++modeReplies;
+        if(op=="ClearError" && !ok)++rejected;
+    });
     for(int iteration=0;iteration<2;++iteration) {
         backend.connectTransit("127.0.0.1",ntohs(address.sin_port));
         assert(backend.isTransitConnected());
@@ -28,6 +33,36 @@ int main() {
         received.clear();int n=recv(peer,buffer,sizeof(buffer),0);assert(n>0);received.append(buffer,n);
         assert(received.find("RelayHeartbeat()")!=std::string::npos);
         assert(received.find("Servo")==std::string::npos);
+        // Exercise actual command send and reply, not just heartbeats.
+        auto readUntil=[&](const std::string& expected){
+            std::string bytes;
+            while(bytes.find(expected)==std::string::npos) {
+                const int count=recv(peer,buffer,sizeof(buffer),0);
+                assert(count>0);bytes.append(buffer,count);
+            }
+        };
+        auto await=[&](const std::atomic<int>& count,int expected){
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+            while(count.load()<expected && std::chrono::steady_clock::now()<until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            assert(count.load()==expected);
+        };
+        backend.requestRobotMode();
+        readUntil("29999|RobotMode()");
+        const char mode[]="0,{5},RobotMode();";
+        assert(send(peer,mode,sizeof(mode)-1,0)>0);
+        await(modeReplies,iteration*2+1);
+        backend.clearError();
+        readUntil("29999|ClearError()");
+        const char reject[]="ERROR|command_rejected|command=ClearError,reason=stop_pending,waiting for idle;";
+        assert(send(peer,reject,sizeof(reject)-1,0)>0);
+        await(rejected,iteration+1);
+        assert(backend.isTransitConnected() && lost.load()==iteration);
+        backend.requestRobotMode();
+        readUntil("29999|RobotMode()");
+        assert(send(peer,mode,sizeof(mode)-1,0)>0);
+        await(modeReplies,iteration*2+2);
+        assert(backend.isTransitConnected());
         const char failure[]="ERROR|motion_interlocked|test;";
         assert(send(peer,failure,sizeof(failure)-1,0)>0);
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
@@ -38,5 +73,5 @@ int main() {
         closesocket(peer);
     }
     backend.disconnectTransit();closesocket(listener);WSACleanup();
-    std::cout<<"Real backend periodic heartbeat, relay rejection, disconnect notification and reconnect passed\n";
+    std::cout<<"Real backend heartbeat, ordinary command replies, correlated nonfatal rejection, fatal motion error and reconnect passed\n";
 }
