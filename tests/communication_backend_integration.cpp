@@ -14,11 +14,13 @@ int main() {
     assert(listen(listener,2)==0);int size=sizeof(address);
     assert(getsockname(listener,reinterpret_cast<sockaddr*>(&address),&size)==0);
     touchpanel::CommunicationBackend backend;
-    std::atomic<int> lost{0},modeReplies{0},rejected{0};
+    std::atomic<int> lost{0},modeReplies{0},rejected{0},stopReplies{0},duplicateStops{0};
     backend.setConnectionCallback([&](bool connected){if(!connected)++lost;});
     backend.setOperationCallback([&](const std::string& op,bool ok,const std::string&){
         if(op=="RobotMode" && ok)++modeReplies;
         if(op=="ClearError" && !ok)++rejected;
+        if(op=="ResetRobot" && ok)++stopReplies;
+        if(op=="ResetRobot" && !ok)++duplicateStops;
     });
     for(int iteration=0;iteration<2;++iteration) {
         backend.connectTransit("127.0.0.1",ntohs(address.sin_port));
@@ -63,8 +65,26 @@ int main() {
         assert(send(peer,mode,sizeof(mode)-1,0)>0);
         await(modeReplies,iteration*2+2);
         assert(backend.isTransitConnected());
-        const char failure[]="ERROR|motion_interlocked|test;";
-        assert(send(peer,failure,sizeof(failure)-1,0)>0);
+        backend.requestControlledStop();
+        readUntil("29999|ResetRobot()");
+        // A repeated stop while awaiting the first ACK must not cancel
+        // that pending operation. Then test the relay's explicit refusal
+        // once its ACK was received but physical idle is still pending.
+        backend.requestControlledStop();
+        const char stopAck[]="0,{},ResetRobot();";
+        assert(send(peer,stopAck,sizeof(stopAck)-1,0)>0);
+        await(stopReplies,iteration+1);
+        assert(duplicateStops.load()==iteration);
+        backend.requestControlledStop();
+        readUntil("29999|ResetRobot()");
+        const char duplicate[]="ERROR|command_rejected|command=ResetRobot,reason=stop_already_pending,waiting for idle;";
+        assert(send(peer,duplicate,sizeof(duplicate)-1,0)>0);
+        await(duplicateStops,iteration+1);
+        assert(backend.isTransitConnected() && lost.load()==iteration);
+        // Actual motion faults still disconnect; only confirmed unrouted
+        // ordinary requests / redundant stops are nonfatal.
+        const std::string failure=iteration==0?"ERROR|motion_interlocked|test;":"ERROR|motion_safety_stop|test;";
+        assert(send(peer,failure.data(),static_cast<int>(failure.size()),0)>0);
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
         while(lost.load()<=iteration && std::chrono::steady_clock::now()<deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));

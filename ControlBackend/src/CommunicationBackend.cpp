@@ -529,9 +529,11 @@ namespace touchpanel
             emitMessage("[OP] " + operation + " 已取消：" + reason);
         }
 
-        // The relay explicitly promises that this ordinary command was
-        // not routed. Match the one pending parameterless operation; never
-        // treat a motion rejection, stop failure or ambiguous error as safe.
+        // The relay explicitly promises that this command was not routed.
+        // Match the one pending parameterless operation. For ResetRobot,
+        // only the explicit duplicate-stop response is nonfatal: the relay
+        // already owns a pending stop, and this is NOT an ACK. A failed,
+        // ambiguous, or motion-related response still retires the stream.
         bool finishUnroutedOrdinaryRequest(const std::string& rawLine)
         {
             const std::string prefix="ERROR|command_rejected|command=";
@@ -543,13 +545,16 @@ namespace touchpanel
             const auto reasonEnd=rawLine.find(',',reasonStart);
             if(reasonEnd==std::string::npos)return false;
             const auto reason=rawLine.substr(reasonStart,reasonEnd-reasonStart);
-            if(reason!="stop_pending" && reason!="robot_port_disconnected")return false;
-            static const std::array<const char*,9> ordinary={
-                "PowerOn","EnableRobot","ClearError","StartDrag","StopDrag",
-                "RobotMode","GetPose","GetAngle","GetErrorID"};
-            bool allowed=false;
-            for(const char* item:ordinary)if(name==item){allowed=true;break;}
-            if(!allowed)return false;
+            const bool duplicateStop=name=="ResetRobot" && reason=="stop_already_pending";
+            if(!duplicateStop) {
+                if(reason!="stop_pending" && reason!="robot_port_disconnected")return false;
+                static const std::array<const char*,9> ordinary={
+                    "PowerOn","EnableRobot","ClearError","StartDrag","StopDrag",
+                    "RobotMode","GetPose","GetAngle","GetErrorID"};
+                bool allowed=false;
+                for(const char* item:ordinary)if(name==item){allowed=true;break;}
+                if(!allowed)return false;
+            }
             std::string operation;
             {
                 std::lock_guard<std::mutex> lock(pendingMutex);
@@ -1090,6 +1095,20 @@ namespace touchpanel
     {
         // ResetRobot is explicitly documented to stop the robot and clear
         // its planned motion queue. This is NOT a hardware E-stop.
+        // Never cancel a stop already in flight and replace it with a
+        // second indistinguishable ResetRobot. Keep the original pending
+        // request/ACK/deadline while the relay independently enforces stop.
+        bool alreadyPending=false;
+        {
+            std::lock_guard<std::mutex> lock(m_impl->pendingMutex);
+            alreadyPending=m_impl->pending.active &&
+                m_impl->pending.operation=="ResetRobot" &&
+                m_impl->pending.command=="ResetRobot()";
+        }
+        if(alreadyPending) {
+            m_impl->emitMessage("[STOP] ResetRobot 已在等待应答，不重复发送。");
+            return;
+        }
         m_impl->finishPendingAsCanceled("operator stop");
         m_impl->sendRobotCommand("ResetRobot","ResetRobot()",3000);
     }
