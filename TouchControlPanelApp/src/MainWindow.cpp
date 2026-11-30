@@ -205,7 +205,7 @@ MainWindow::MainWindow(QWidget* parent)
     warningThreshold->setSingleStep(1.0);
     warningThreshold->setSuffix(QStringLiteral(" mm"));
     warningThreshold->setKeyboardTracking(false);
-    warningThreshold->setToolTip(QStringLiteral("间隙小于或等于此值时警示。调大可更早警示，调小可减少过早警示。输入后按 Enter 或离开输入框生效；仅调整提示，不改变测距或机器人运动。"));
+    warningThreshold->setToolTip(QStringLiteral("无标记运动测距比较估计光轴深度（不是外壳间隙）；旧棋盘格观测比较原间隙。小于或等于阈值时提示。按 Enter 或离开输入框生效，仅视觉参考，不控制机械臂。"));
     QSettings warningSettings(QStringLiteral("TouchControlPanel"),QStringLiteral("TouchControlPanel"));
     const double savedThreshold=CameraWarningState::checkedThreshold(
         warningSettings.value(QStringLiteral("camera/warningThresholdMm"),30.0).toDouble());

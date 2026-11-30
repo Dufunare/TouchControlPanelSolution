@@ -30,6 +30,17 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
     state.setThreshold(std::numeric_limits<double>::quiet_NaN(),5000);
     require(state.threshold()==30,"invalid saved threshold fallback");
     state.receive({},6000,6000);require(!state.fresh(6000),"missing extension treated as valid");
+    QJsonObject depth{{"valid",true},{"method","robot_motion_optical_flow"},
+        {"distance_kind","optical_axis_depth"},{"depth_mm",24.0},{"support_points",8},{"age_ms",0.0}};
+    state.receive(depth,7000,7000);
+    require(state.fresh(7000)&&state.warning(7000),"supported optical depth threshold");
+    require(state.text(7000).contains(QStringLiteral("光轴深度"))&&
+            !state.text(7000).contains(QStringLiteral("估计间隙")),"depth mislabeled as clearance");
+    depth["support_points"]=2;state.receive(depth,7100,7100);
+    require(!state.fresh(7100),"unsupported close point accepted");
+    depth["valid"]=false;depth["reason"]="waiting_for_axial_baseline";depth.remove("depth_mm");
+    state.receive(depth,7200,7200);
+    require(state.text(7200).contains(QStringLiteral("轴向实际位移")),"unknown reason hidden");
     VideoWidget widget;widget.resize(640,360);QImage frame(640,360,QImage::Format_RGB32);
     frame.fill(QColor(60,75,90));widget.setFrame(frame);widget.updateFrame();
     observation={{"valid",true},{"gap_mm",40.0},{"age_ms",0.0}};
