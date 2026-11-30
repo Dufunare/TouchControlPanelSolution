@@ -41,6 +41,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
     depth["valid"]=false;depth["reason"]="waiting_for_axial_baseline";depth.remove("depth_mm");
     state.receive(depth,7200,7200);
     require(state.text(7200).contains(QStringLiteral("轴向实际位移")),"unknown reason hidden");
+    depth["reason"]="motion_direction_mismatch";depth["reference_attempts"]=2;
+    depth["axial_baseline_mm"]=-12.0;depth["tracked_points"]=40;depth["flow_inliers"]=3;
+    state.receive(depth,7300,7300);
+    require(!state.fresh(7300)&&state.text(7300).contains(QStringLiteral("方向相反"))&&
+            state.text(7300).contains(QStringLiteral("光流 3/40")),"direction diagnostics hidden");
     VideoWidget widget;widget.resize(640,360);QImage frame(640,360,QImage::Format_RGB32);
     frame.fill(QColor(60,75,90));widget.setFrame(frame);widget.updateFrame();
     observation={{"valid",true},{"gap_mm",40.0},{"age_ms",0.0}};
