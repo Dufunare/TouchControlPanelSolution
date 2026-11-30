@@ -14,6 +14,13 @@ struct RobotSnapshot {
     bool relayStatusSeen = false;
     bool feedbackSeen = false;
     bool relayReady = false;
+    // Optional motion-lease status from newer relay builds. It is not a
+    // replacement for independent robot feedback and local motion guards.
+    bool relayMotionStatusSeen = false;
+    bool relayMotionReady = false;
+    bool relayMotionStopPending = false;
+    std::uint64_t relayMotionStopEpoch = 0;
+    std::string relayMotionBlockReason;
     bool port29999Connected = false;
     bool port30003Connected = false;
     bool port30004Connected = false;
@@ -45,6 +52,16 @@ struct RobotSnapshot {
     std::array<double,6> tcpVelocity{};
     std::array<double,6> jointTarget{};
 };
+
+// Older relays lack these optional fields. A new relay's explicit
+// refusal, or a stale pre-stop epoch, cannot be used to rearm ServoP.
+inline bool relayMotionPermitsClutch(const RobotSnapshot& s,
+                                     bool waitForNewStop=false,
+                                     std::uint64_t previousStopEpoch=0) {
+    if(!s.relayMotionStatusSeen)return !waitForNewStop;
+    return s.relayMotionReady && !s.relayMotionStopPending &&
+        (!waitForNewStop || s.relayMotionStopEpoch>previousStopEpoch);
+}
 
 enum class GateReason {
     Ok,
