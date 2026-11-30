@@ -78,6 +78,7 @@ void VideoWidget::setCameraObservation(const QJsonObject& observation,qint64 rec
 
 void VideoWidget::refreshWarning()
 {
+    if(!hasSignal())m_cameraWarning.clearHeld();
     const auto now=CameraWarningState::nowMs();
     const auto text=m_cameraWarning.text(now);
     const bool active=m_cameraWarning.warning(now);

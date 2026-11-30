@@ -46,6 +46,22 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
     state.receive(depth,7300,7300);
     require(!state.fresh(7300)&&state.text(7300).contains(QStringLiteral("方向相反"))&&
             state.text(7300).contains(QStringLiteral("光流 3/40")),"direction diagnostics hidden");
+    QJsonObject history{{"valid",false},{"held",true},{"reason","stationary_memory"},
+        {"method","robot_motion_optical_flow"},{"distance_kind","optical_axis_depth"},
+        {"held_depth_mm",24.0},{"held_age_ms",3000.0},{"support_points",8},{"age_ms",10.0}};
+    state.receive(history,8000,8000);
+    require(state.held(8000)&&!state.fresh(8000)&&!state.warning(8000),"historical data treated as live");
+    require(state.text(8000).contains(QStringLiteral("停稳记忆"))&&
+            state.text(8000).contains(QStringLiteral("24.0"))&&
+            state.text(8000).contains(QStringLiteral("非实时")),"history label or value missing");
+    require(state.held(8350)&&!state.held(8510),"historical confirmation expiry");
+    history["held_age_ms"]=12000.0;state.receive(history,9000,9000);
+    require(state.held(9000)&&state.text(9000).contains(QStringLiteral("12.0")),"history source age lost");
+    state.receive(depth,9100,9100);require(!state.held(9100),"invalid current state retained history");
+    state.receive(history,9200,9200);state.receive({},9250,9250);
+    require(!state.held(9250),"disconnect retained memory");
+    history["depth_mm"]=24.0;state.receive(history,9300,9300);
+    require(!state.held(9300)&&!state.fresh(9300),"ambiguous history/live payload accepted");
     VideoWidget widget;widget.resize(640,360);QImage frame(640,360,QImage::Format_RGB32);
     frame.fill(QColor(60,75,90));widget.setFrame(frame);widget.updateFrame();
     observation={{"valid",true},{"gap_mm",40.0},{"age_ms",0.0}};

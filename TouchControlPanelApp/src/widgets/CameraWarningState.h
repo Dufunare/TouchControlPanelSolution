@@ -20,7 +20,7 @@ public:
         if(fresh(now)&&m_gap<=m_threshold)m_warningUntil=now+2000;
     }
     void receive(const QJsonObject& observation,qint64 receivedAt,qint64 now) {
-        m_valid=false;
+        m_valid=false;m_held=false;
         const bool motionDepth=observation.value("distance_kind").toString()=="optical_axis_depth" ||
             observation.value("method").toString()=="robot_motion_optical_flow";
         if(motionDepth || observation.contains("gap_mm")) {
@@ -38,7 +38,29 @@ public:
         if(m_reason.isEmpty())m_reason=QStringLiteral("stale_or_missing");
         const auto gap=observation.value(m_depthMode?"depth_mm":"gap_mm");
         const auto age=observation.value("age_ms");
-        if(observation.value("valid")!=true)return;
+        // A stationary history packet is NOT a current distance. Check
+        // that its accompanying pose/video status is fresh; the original
+        // measurement may be much older and is shown with its real age.
+        if(motionDepth && observation.value("valid")==false &&
+           observation.value("held")==true &&
+           observation.value("reason").toString()=="stationary_memory"){
+            const auto last=observation.value("held_depth_mm");
+            const auto sourceAge=observation.value("held_age_ms");
+            if(last.isDouble()&&std::isfinite(last.toDouble())&&last.toDouble()>0&&
+               sourceAge.isDouble()&&std::isfinite(sourceAge.toDouble())&&
+               sourceAge.toDouble()>=0&&sourceAge.toDouble()<=1e12&&
+               age.isDouble()&&std::isfinite(age.toDouble())&&age.toDouble()>=0&&age.toDouble()<=250&&
+               receivedAt>0&&receivedAt<=now&&now-receivedAt+age.toDouble()<=250&&
+               observation.value("support_points").toInt()>=5&&
+               !observation.contains("depth_mm")){
+                m_held=true;m_heldDepth=last.toDouble();
+                m_heldSourceAge=static_cast<qint64>(std::ceil(sourceAge.toDouble()));
+                m_heldAt=receivedAt-static_cast<qint64>(std::ceil(age.toDouble()));
+                m_warningUntil=0; // historical distance has no live warning authority
+            }else m_reason=QStringLiteral("stale_or_missing");
+            return;
+        }
+        if(observation.value("valid")!=true||observation.value("held")==true)return;
         if(!gap.isDouble() || !age.isDouble() ||
            !std::isfinite(gap.toDouble()) || !std::isfinite(age.toDouble()) ||
            (m_depthMode&&gap.toDouble()<=0) ||
@@ -52,8 +74,19 @@ public:
         if(fresh(now)&&m_gap<=m_threshold)m_warningUntil=now+2000;
     }
     bool fresh(qint64 now) const {return m_valid && now>=m_sampleAt && now-m_sampleAt<=250;}
-    bool warning(qint64 now) const {return (fresh(now)&&m_gap<=m_threshold)||now<m_warningUntil;}
+    // Relay status heartbeat is 200 ms. Allow a small receive jitter for
+    // historical display only; fresh metric depth still expires at 250 ms.
+    bool held(qint64 now) const {return m_held && now>=m_heldAt && now-m_heldAt<=500;}
+    void clearHeld(){if(m_held){m_held=false;m_reason=QStringLiteral("stale_or_missing");}}
+    bool warning(qint64 now) const {return !held(now)&&((fresh(now)&&m_gap<=m_threshold)||now<m_warningUntil);}
     QString text(qint64 now) const {
+        if(held(now)){
+            const QString label=m_heldDepth<=m_threshold?
+                QStringLiteral("停稳记忆 · 历史值低于阈值"):QStringLiteral("停稳记忆");
+            const double seconds=(m_heldSourceAge+now-m_heldAt)/1000.0;
+            return QStringLiteral("%1 · 上次光轴深度 %2 mm（%3 秒前）\n深度阈值 %4 mm · 历史估计，非实时，不触发自动运动")
+                .arg(label).arg(m_heldDepth,0,'f',1).arg(seconds,0,'f',1).arg(m_threshold,0,'f',1);
+        }
         const QString distance=fresh(now)?
             (m_depthMode?QStringLiteral("估计光轴深度 %1 mm（%2 点）").arg(m_gap,0,'f',1).arg(m_support):
                          QStringLiteral("估计间隙 %1 mm").arg(m_gap,0,'f',1)):
@@ -86,16 +119,20 @@ private:
         if(m_reason=="motion_direction_mismatch")return QStringLiteral("图像缩放与实测轴向方向相反，请检查相机安装轴");
         if(m_reason=="inconsistent_flow")return QStringLiteral("光流一致性不足");
         if(m_reason=="degenerate_flow"||m_reason=="unstable_focus")return QStringLiteral("扩张中心几何条件不足");
-        if(m_reason=="weak_depth_support"||m_reason=="no_supported_depth_patch")
+        if(m_reason=="weak_depth_support"||m_reason=="no_supported_depth_patch"||
+           m_reason=="local_scale_unreliable")
             return QStringLiteral("局部深度支持不足");
+        if(m_reason=="scene_changed_since_measurement")return QStringLiteral("场景已变化，上次测量已作废");
+        if(m_reason=="stationary_memory")return QStringLiteral("停稳记忆的确认数据已过期");
         if(m_reason=="frame_too_old"||m_reason=="stale_or_missing")
             return QStringLiteral("观测已失效或过期");
         if(m_reason=="motion_depth_processing_error"||m_reason=="observation_processing_error")
             return QStringLiteral("图像处理失败");
         return m_reason.isEmpty()?QStringLiteral("尚无观测"):m_reason;
     }
-    double m_threshold=30,m_gap=0;
-    bool m_valid=false,m_depthMode=false;
+    double m_threshold=30,m_gap=0,m_heldDepth=0;
+    bool m_valid=false,m_depthMode=false,m_held=false;
+    qint64 m_heldSourceAge=0,m_heldAt=0;
     int m_support=0,m_flowInliers=0,m_tracked=0,m_attempts=0;
     double m_axial=0,m_lateral=0,m_residual=0;
     QString m_reason,m_fitMethod;
