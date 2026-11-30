@@ -5,7 +5,6 @@
 #include "CommunicationBackend.h"
 #include "RelayV2Frame.h"
 #include "ServoPWorkspace.h"
-#include "BoundedSocketWrite.h"
 
 #include <atomic>
 #include <array>
@@ -385,14 +384,28 @@ namespace touchpanel
                 return false;
             }
 
-            if (!connected.load(std::memory_order_relaxed) ||
-                !transport::boundedSocketWrite(socketHandle,payload)) {
-                // A prefix may already have reached the relay. Never reuse
-                // this stream or append a later command to that prefix.
-                connected.store(false,std::memory_order_relaxed);
-                ::shutdown(socketHandle,SD_BOTH);
-                emitMessage("TCP 发送失败或超过100ms，已关闭通路，禁止重放旧目标。");
-                return false;
+            int totalSent = 0;
+            const int totalSize = static_cast<int>(payload.size());
+            while (totalSent < totalSize)
+            {
+                const int sent = ::send(
+                    socketHandle,
+                    payload.data() + totalSent,
+                    totalSize - totalSent,
+                    0);
+                if (sent == SOCKET_ERROR)
+                {
+                    emitMessage("发送失败：" + std::to_string(WSAGetLastError()));
+                    return false;
+                }
+
+                if (sent == 0)
+                {
+                    emitMessage("发送失败：连接已关闭。");
+                    return false;
+                }
+
+                totalSent += sent;
             }
 
             if (reportTx)
@@ -529,57 +542,8 @@ namespace touchpanel
             emitMessage("[OP] " + operation + " 已取消：" + reason);
         }
 
-        // The relay explicitly promises that this command was not routed.
-        // Match the one pending parameterless operation. For ResetRobot,
-        // only the explicit duplicate-stop response is nonfatal: the relay
-        // already owns a pending stop, and this is NOT an ACK. A failed,
-        // ambiguous, or motion-related response still retires the stream.
-        bool finishUnroutedOrdinaryRequest(const std::string& rawLine)
-        {
-            const std::string prefix="ERROR|command_rejected|command=";
-            if(rawLine.rfind(prefix,0)!=0)return false;
-            const auto split=rawLine.find(",reason=",prefix.size());
-            if(split==std::string::npos)return false;
-            const auto name=rawLine.substr(prefix.size(),split-prefix.size());
-            const auto reasonStart=split+8;
-            const auto reasonEnd=rawLine.find(',',reasonStart);
-            if(reasonEnd==std::string::npos)return false;
-            const auto reason=rawLine.substr(reasonStart,reasonEnd-reasonStart);
-            const bool duplicateStop=name=="ResetRobot" && reason=="stop_already_pending";
-            if(!duplicateStop) {
-                if(reason!="stop_pending" && reason!="robot_port_disconnected")return false;
-                static const std::array<const char*,9> ordinary={
-                    "PowerOn","EnableRobot","ClearError","StartDrag","StopDrag",
-                    "RobotMode","GetPose","GetAngle","GetErrorID"};
-                bool allowed=false;
-                for(const char* item:ordinary)if(name==item){allowed=true;break;}
-                if(!allowed)return false;
-            }
-            std::string operation;
-            {
-                std::lock_guard<std::mutex> lock(pendingMutex);
-                if(!pending.active || pending.operation!=name ||
-                   pending.command!=name+"()")return false;
-                operation=pending.operation;
-                pending={};
-            }
-            emitOperation(operation,false,rawLine);
-            emitMessage("[OP] "+operation+" 被中转站拒绝（未转发，保留 TCP）："+rawLine);
-            return true;
-        }
-
         void onLineReceived(const std::string& rawLine)
         {
-            if(rawLine.rfind("ERROR|",0)==0) {
-                emitMessage("[RELAY REJECT] "+rawLine);
-                if(finishUnroutedOrdinaryRequest(rawLine))return;
-                // Unknown, asynchronous, stop or motion errors remain
-                // fail-closed. The relay's independent stop still applies.
-                std::lock_guard<std::mutex> lock(socketMutex);
-                connected.store(false,std::memory_order_relaxed);
-                if(socketHandle!=INVALID_SOCKET)::shutdown(socketHandle,SD_BOTH);
-                return;
-            }
             const std::string detail=extractPayload(rawLine);
             const auto parsed=parseTransitReply(detail.empty()?rawLine:detail);
             // Online ServoP/ServoJ writes have no ordinary pending reply.
@@ -694,11 +658,6 @@ namespace touchpanel
 
                 if (received <= 0)
                 {
-                    if(received==SOCKET_ERROR && WSAGetLastError()==WSAEWOULDBLOCK) {
-                        fd_set readable;FD_ZERO(&readable);FD_SET(currentSocket,&readable);
-                        timeval timeout{0,50000};
-                        if(::select(0,&readable,nullptr,nullptr,&timeout)>=0)continue;
-                    }
                     break;
                 }
 
@@ -723,14 +682,9 @@ namespace touchpanel
 
         void timeoutLoop()
         {
-            unsigned heartbeatTicks=0;
             while (!stopRequested.load(std::memory_order_relaxed))
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                if(!stopRequested.load() && connected.load() && ++heartbeatTicks>=2) {
-                    heartbeatTicks=0;
-                    sendLine("29999|RelayHeartbeat()",false);
-                }
 
                 bool timeout = false;
                 {
@@ -906,21 +860,7 @@ namespace touchpanel
             return;
         }
 
-        u_long nonblocking=1;
-        if(::ioctlsocket(newSocket,FIONBIO,&nonblocking)==SOCKET_ERROR) {
-            freeaddrinfo(result);::closesocket(newSocket);return;
-        }
-        int connectRet = ::connect(newSocket, result->ai_addr, static_cast<int>(result->ai_addrlen));
-        if(connectRet==SOCKET_ERROR && WSAGetLastError()==WSAEWOULDBLOCK) {
-            fd_set writable,errors;FD_ZERO(&writable);FD_ZERO(&errors);
-            FD_SET(newSocket,&writable);FD_SET(newSocket,&errors);
-            timeval timeout{2,0};
-            if(::select(0,nullptr,&writable,&errors,&timeout)>0 && FD_ISSET(newSocket,&writable)) {
-                int error=0,length=sizeof(error);
-                if(::getsockopt(newSocket,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&error),&length)==0 && error==0)
-                    connectRet=0;
-            }
-        }
+        const int connectRet = ::connect(newSocket, result->ai_addr, static_cast<int>(result->ai_addrlen));
         freeaddrinfo(result);
 
         if (connectRet == SOCKET_ERROR)
@@ -953,11 +893,6 @@ namespace touchpanel
 
         m_impl->stopRequested.store(false, std::memory_order_relaxed);
         m_impl->connected.store(true, std::memory_order_relaxed);
-        if(!m_impl->sendLine("29999|RelayHeartbeat()",false)) {
-            m_impl->stopThreads();
-            m_impl->emitConnection(false);
-            return;
-        }
 
         m_impl->recvThread = std::thread([this]() { m_impl->recvLoop(); });
         m_impl->timeoutThread = std::thread([this]() { m_impl->timeoutLoop(); });
@@ -976,8 +911,6 @@ namespace touchpanel
         const bool wasConnected = m_impl->connected.load(std::memory_order_relaxed);
         if (!wasConnected)
         {
-            // A failed send/receive still owns joinable threads and a socket.
-            m_impl->stopThreads();
             if (!silentIfNotConnected)
             {
                 m_impl->emitMessage("当前并未连接中转站。");
@@ -1095,20 +1028,6 @@ namespace touchpanel
     {
         // ResetRobot is explicitly documented to stop the robot and clear
         // its planned motion queue. This is NOT a hardware E-stop.
-        // Never cancel a stop already in flight and replace it with a
-        // second indistinguishable ResetRobot. Keep the original pending
-        // request/ACK/deadline while the relay independently enforces stop.
-        bool alreadyPending=false;
-        {
-            std::lock_guard<std::mutex> lock(m_impl->pendingMutex);
-            alreadyPending=m_impl->pending.active &&
-                m_impl->pending.operation=="ResetRobot" &&
-                m_impl->pending.command=="ResetRobot()";
-        }
-        if(alreadyPending) {
-            m_impl->emitMessage("[STOP] ResetRobot 已在等待应答，不重复发送。");
-            return;
-        }
         m_impl->finishPendingAsCanceled("operator stop");
         m_impl->sendRobotCommand("ResetRobot","ResetRobot()",3000);
     }

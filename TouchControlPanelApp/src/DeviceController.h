@@ -141,8 +141,6 @@ private:
     QElapsedTimer m_rotationLagTimer;
     touchpanel::teleop::ServoPFollowMetrics m_servoPFollowMetrics;
     QElapsedTimer m_servoPReleaseTimer;
-    bool m_servoPWaitRelayStopEpoch=false;
-    std::uint64_t m_servoPPreviousStopEpoch=0;
     QElapsedTimer m_servoPStatsTimer;
     QElapsedTimer m_servoPTickTimer;
     QElapsedTimer m_servoPSendTimer;

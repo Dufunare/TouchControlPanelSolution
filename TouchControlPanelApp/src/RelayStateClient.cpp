@@ -193,23 +193,6 @@ void RelayStateClient::handleFrame(const QByteArray& bytes) {
         m_relayAge.restart();
         m_snapshot.relayStatusSeen=true;
         m_snapshot.relayReady=ready;
-        // Only a complete status can permit a new clutch. Once this relay
-        // advertises the extension, a missing/malformed update is not
-        // interpreted as a legacy relay or a permission to resume motion.
-        if(o.contains("motion_ready") || o.contains("motion_stop_pending") ||
-           o.contains("motion_stop_epoch") || m_snapshot.relayMotionStatusSeen) {
-            quint64 epoch=0;
-            m_snapshot.relayMotionStatusSeen=true;
-            const bool complete=o.value("motion_ready").isBool() &&
-                o.value("motion_stop_pending").isBool() &&
-                parseU64(o.value("motion_stop_epoch"),epoch);
-            m_snapshot.relayMotionReady=complete && o.value("motion_ready").toBool();
-            m_snapshot.relayMotionStopPending=!complete || o.value("motion_stop_pending").toBool();
-            m_snapshot.relayMotionStopEpoch=complete?epoch:0;
-            m_snapshot.relayMotionBlockReason=complete?
-                o.value("motion_block_reason").toString().toStdString():
-                "motion interlock status missing or malformed";
-        }
         m_snapshot.port29999Connected=o.value("port_29999_connected").toBool();
         m_snapshot.port30003Connected=o.value("port_30003_connected").toBool();
         m_snapshot.port30004Connected=o.value("port_30004_connected").toBool();
@@ -421,11 +404,6 @@ QString RelayStateClient::buildTelemetrySummary() const {
     const auto& p=s.tcpPose;
     const auto& q=s.jointPosition;
     const auto& v=s.jointVelocity;
-    const QString motion=s.relayMotionStatusSeen?
-        (touchpanel::relayMotionPermitsClutch(s)?QStringLiteral("运动通路：就绪"):
-          QStringLiteral("运动联锁：")+QString::fromStdString(s.relayMotionBlockReason))+
-          QStringLiteral(" · stop epoch %1").arg(s.relayMotionStopEpoch):
-        QStringLiteral("运动联锁状态：旧版中转站未提供");
     return QStringLiteral(
         "%1 · age %2 ms · seq %3\n"
         "TCP mm/deg  X %4  Y %5  Z %6  Rx %7  Ry %8  Rz %9\n"
@@ -433,7 +411,7 @@ QString RelayStateClient::buildTelemetrySummary() const {
         "qd deg/s    %16  %17  %18  %19  %20  %21\n"
         "Mode %22 · Enabled %23 · Drag %24 · Running %25 · Error %26 · User %27 / Tool %28\n"
         "Jog %29 · Pause %30 · Queued %31\n"
-        "Actual Q [wxyz] %32 · ZYX Δ %33\n%34")
+        "Actual Q [wxyz] %32 · ZYX Δ %33")
         .arg(freshness).arg(s.feedbackAgeMs).arg(s.stateSeq)
         .arg(p[0],0,'f',1).arg(p[1],0,'f',1).arg(p[2],0,'f',1)
         .arg(p[3],0,'f',1).arg(p[4],0,'f',1).arg(p[5],0,'f',1)
@@ -456,7 +434,7 @@ QString RelayStateClient::buildTelemetrySummary() const {
             QStringLiteral("缺失/无效"))
         .arg(std::isfinite(touchpanel::teleop::feedbackZyxErrorDeg(s))?
             QString::number(touchpanel::teleop::feedbackZyxErrorDeg(s),'f',3)+QStringLiteral("°"):
-            QStringLiteral("未核对")).arg(motion);
+            QStringLiteral("未核对"));
 }
 
 QString RelayStateClient::statusDescription() const {
