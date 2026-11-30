@@ -813,6 +813,9 @@ QString DeviceController::servoPWorkspaceStatus() const
     if(!problem.isEmpty())return QStringLiteral("ServoP 不可启动：")+problem;
     if(m_realMode==RealMode::CartesianServoP) {
         if(m_servoPFeedbackHolding)return QStringLiteral("离合：反馈暂失，已停发；恢复后松开再按");
+        if(!touchpanel::relayMotionPermitsClutch(s,m_servoPWaitRelayStopEpoch,m_servoPPreviousStopEpoch))
+            return QStringLiteral("离合：等待中转站运动联锁解除 ")+
+                QString::fromStdString(s.relayMotionBlockReason);
         switch(m_cartesianServoP.phase()) {
         case touchpanel::teleop::ServoPPhase::NeedRelease:
             return QStringLiteral("离合：先松开 Button1，等待就绪");
@@ -954,6 +957,8 @@ void DeviceController::startServoP(bool sixAxis)
     m_fixedAxisPosePreview=false;
     m_stepPrepared=false;
     m_servoPReleaseTimer.invalidate();
+    m_servoPWaitRelayStopEpoch=false;
+    m_servoPPreviousStopEpoch=0;
     m_servoPTrackingHolding=false;
     m_servoPFeedbackHolding=false;
     m_servoPTrackingHoldTimer.invalidate();
@@ -1439,7 +1444,23 @@ void DeviceController::runServoPTick()
         return;
     }
     m_servoPFollowMetrics.observeActual(robot.tcpPose,robot.stateSeq);
-    const bool idle=servoPMeasuredIdle(robot);
+    const bool relayAllowsClutch=touchpanel::relayMotionPermitsClutch(
+        robot,m_servoPWaitRelayStopEpoch,m_servoPPreviousStopEpoch);
+    const bool idle=servoPMeasuredIdle(robot) && relayAllowsClutch;
+    // Never send into an explicitly blocked relay. Before the first
+    // command, abandon an unsent clutch and wait for a fresh release/idle
+    // gate; a loss while commanding remains a fail-stop.
+    if(m_cartesianServoP.phase()==touchpanel::teleop::ServoPPhase::Active &&
+       !relayAllowsClutch) {
+        if(!m_motionCommandSent && m_cartesianServoP.discardUnsentClutch(robot.stateSeq)) {
+            emit backendMessageChanged(QStringLiteral("[SERVOP WAIT RELAY] ")+
+                QString::fromStdString(robot.relayMotionBlockReason));
+            return;
+        }
+        haltRealMotion(QStringLiteral("ServoP 中转站运动联锁：")+
+            QString::fromStdString(robot.relayMotionBlockReason));
+        return;
+    }
     // Monitor the last transmitted setpoint even when no new candidate is
     // generated: an immobile stylus must not hide a persistent lag.
     if(m_cartesianServoP.phase()==touchpanel::teleop::ServoPPhase::Active &&
@@ -1469,7 +1490,8 @@ void DeviceController::runServoPTick()
        m_servoPReleaseTimer.elapsed()>1500 &&
        (m_cartesianServoP.releaseStopPending() || !idle)) {
         haltRealMotion(QStringLiteral(
-            "ServoP：松手后 1.5 秒内未确认停止应答/实际停稳"));
+            "ServoP：松手后 1.5 秒内未确认停止应答/实际停稳；中转站状态=")+
+            QString::fromStdString(robot.relayMotionBlockReason));
         return;
     }
     const auto outcome=m_cartesianServoP.tick(
@@ -1537,6 +1559,7 @@ void DeviceController::runServoPTick()
             "不会在保持按下期间自动开始运动。"));
     } else if(outcome.action==Action::Ready) {
         m_servoPReleaseTimer.invalidate();
+        m_servoPWaitRelayStopEpoch=false;
         // Release stop was acknowledged and measured idle (or this
         // clutch never transmitted); no outstanding motion from it.
         m_motionCommandSent=false;
@@ -1585,6 +1608,8 @@ void DeviceController::runServoPTick()
         // Request software stop only once per clutch that sent a command;
         // a no-motion clutch does not generate unnecessary ResetRobot.
         if(outcome.releaseStopRequired) {
+            m_servoPWaitRelayStopEpoch=robot.relayMotionStatusSeen;
+            m_servoPPreviousStopEpoch=robot.relayMotionStopEpoch;
             m_robotBackend->requestControlledStop();
             emit backendMessageChanged(QStringLiteral(
                 "[SERVOP RELEASE STOP] 已停发 ServoP，已请求 ResetRobot；"
@@ -2038,6 +2063,7 @@ void DeviceController::haltRealMotion(const QString& cause)
     m_realMode=RealMode::None;
     m_cartesianServoP.reset();
     m_rotationLagTimer.invalidate();
+    m_servoPWaitRelayStopEpoch=false;
     m_servoPTrackingHolding=false;
     m_servoPFeedbackHolding=false;
     m_servoPTrackingHoldTimer.invalidate();
