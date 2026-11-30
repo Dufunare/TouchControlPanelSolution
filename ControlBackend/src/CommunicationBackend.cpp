@@ -529,10 +529,47 @@ namespace touchpanel
             emitMessage("[OP] " + operation + " 已取消：" + reason);
         }
 
+        // The relay explicitly promises that this ordinary command was
+        // not routed. Match the one pending parameterless operation; never
+        // treat a motion rejection, stop failure or ambiguous error as safe.
+        bool finishUnroutedOrdinaryRequest(const std::string& rawLine)
+        {
+            const std::string prefix="ERROR|command_rejected|command=";
+            if(rawLine.rfind(prefix,0)!=0)return false;
+            const auto split=rawLine.find(",reason=",prefix.size());
+            if(split==std::string::npos)return false;
+            const auto name=rawLine.substr(prefix.size(),split-prefix.size());
+            const auto reasonStart=split+8;
+            const auto reasonEnd=rawLine.find(',',reasonStart);
+            if(reasonEnd==std::string::npos)return false;
+            const auto reason=rawLine.substr(reasonStart,reasonEnd-reasonStart);
+            if(reason!="stop_pending" && reason!="robot_port_disconnected")return false;
+            static const std::array<const char*,9> ordinary={
+                "PowerOn","EnableRobot","ClearError","StartDrag","StopDrag",
+                "RobotMode","GetPose","GetAngle","GetErrorID"};
+            bool allowed=false;
+            for(const char* item:ordinary)if(name==item){allowed=true;break;}
+            if(!allowed)return false;
+            std::string operation;
+            {
+                std::lock_guard<std::mutex> lock(pendingMutex);
+                if(!pending.active || pending.operation!=name ||
+                   pending.command!=name+"()")return false;
+                operation=pending.operation;
+                pending={};
+            }
+            emitOperation(operation,false,rawLine);
+            emitMessage("[OP] "+operation+" 被中转站拒绝（未转发，保留 TCP）："+rawLine);
+            return true;
+        }
+
         void onLineReceived(const std::string& rawLine)
         {
             if(rawLine.rfind("ERROR|",0)==0) {
                 emitMessage("[RELAY REJECT] "+rawLine);
+                if(finishUnroutedOrdinaryRequest(rawLine))return;
+                // Unknown, asynchronous, stop or motion errors remain
+                // fail-closed. The relay's independent stop still applies.
                 std::lock_guard<std::mutex> lock(socketMutex);
                 connected.store(false,std::memory_order_relaxed);
                 if(socketHandle!=INVALID_SOCKET)::shutdown(socketHandle,SD_BOTH);
