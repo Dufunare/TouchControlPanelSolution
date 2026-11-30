@@ -176,6 +176,16 @@ int main(int argc,char** argv) {
             {"port_29999_connected",true},{"port_30003_connected",true},{"port_30004_connected",true}});
         socket->write(oldRelay);socket->flush();
         require(waitFor([&]{return observation.isEmpty();}),"old relay retained previous camera distance");
+        const unsigned beforeBad=worker.invalidations.load();
+        socket->write(QByteArray::fromHex("00000001")+"{");socket->flush();
+        require(waitFor([&]{return worker.invalidations.load()>beforeBad;}),"bad JSON not invalidated");
+        require(socket->state()==QTcpSocket::ConnectedState,"bad JSON closed telemetry");
+        socket->write(relay+robotState(100));socket->flush();
+        require(waitFor([&]{return worker.client->hasFreshState() && !observation.isEmpty();}),
+                "same-stream telemetry did not recover after invalid JSON");
+        socket->write(QByteArray(4,'\0'));socket->flush();
+        require(waitFor([&]{return observationReceivedAt==0;}),"fatal framing did not invalidate depth");
+        require(socket->state()==QTcpSocket::ConnectedState,"fatal framing closed telemetry");
         socket->abort();
         require(waitFor([&]{return observationReceivedAt==0;}),"disconnect did not invalidate camera distance");
         std::cout<<"Thread-owned relay, quaternion compatibility, IK echo validation and watchdog passed\n";

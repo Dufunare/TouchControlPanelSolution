@@ -242,6 +242,7 @@ namespace touchpanel
         std::mutex socketMutex;
 
         std::atomic<bool> connected{ false };
+        std::atomic<bool> writeFault{ false };
         std::atomic<bool> stopRequested{ false };
 
         std::thread recvThread;
@@ -379,6 +380,7 @@ namespace touchpanel
             }
 
             std::lock_guard<std::mutex> lock(socketMutex);
+            if (writeFault.load(std::memory_order_relaxed)) return false;
             if (socketHandle == INVALID_SOCKET)
             {
                 emitMessage("发送失败：socket 无效。");
@@ -387,11 +389,10 @@ namespace touchpanel
 
             if (!connected.load(std::memory_order_relaxed) ||
                 !transport::boundedSocketWrite(socketHandle,payload)) {
-                // A prefix may already have reached the relay. Never reuse
-                // this stream or append a later command to that prefix.
-                connected.store(false,std::memory_order_relaxed);
-                ::shutdown(socketHandle,SD_BOTH);
-                emitMessage("TCP 发送失败或超过100ms，已关闭通路，禁止重放旧目标。");
+                // Keep receiving on the live connection, but never append a
+                // later command to a possibly incomplete command prefix.
+                writeFault.store(true,std::memory_order_relaxed);
+                emitMessage("TCP 发送失败或超过100ms：保留连接和接收，暂停发送；请检查链路后手动重连。旧目标不会重放。");
                 return false;
             }
 
@@ -533,9 +534,10 @@ namespace touchpanel
         {
             if(rawLine.rfind("ERROR|",0)==0) {
                 emitMessage("[RELAY REJECT] "+rawLine);
-                std::lock_guard<std::mutex> lock(socketMutex);
-                connected.store(false,std::memory_order_relaxed);
-                if(socketHandle!=INVALID_SOCKET)::shutdown(socketHandle,SD_BOTH);
+                finishPendingAsCanceled(rawLine);
+                if(rawLine.rfind("ERROR|motion_",0)==0 ||
+                   rawLine.rfind("ERROR|stop_pending|",0)==0)
+                    emitOperation("ServoP",false,rawLine);
                 return;
             }
             const std::string detail=extractPayload(rawLine);
@@ -632,6 +634,7 @@ namespace touchpanel
         void recvLoop()
         {
             touchpanel::protocol::LegacyReplyFramer framer;
+            bool framingFault=false;
             std::vector<char> recvBuffer(4096);
 
             while (!stopRequested.load(std::memory_order_relaxed))
@@ -661,10 +664,16 @@ namespace touchpanel
                 }
 
                 std::vector<std::string> frames;
+                if(framingFault)continue; // Drain without trusting lost boundaries.
                 if (!framer.feed(recvBuffer.data(), static_cast<size_t>(received), frames))
                 {
-                    emitMessage("TCP 回复超出缓存限制或分帧失败，断开连接。");
-                    break;
+                    framingFault=true;
+                    writeFault.store(true,std::memory_order_relaxed);
+                    invalidateRobotSnapshot();
+                    finishPendingAsCanceled("TCP 回复分帧失败");
+                    emitOperation("ServoP",false,"TCP 回复分帧失败");
+                    emitMessage("TCP 回复分帧失败：连接保留，暂停命令；需手动恢复协议会话。");
+                    continue;
                 }
                 for (const auto& frame : frames) onLineReceived(frame);
             }
@@ -910,12 +919,9 @@ namespace touchpanel
         }
 
         m_impl->stopRequested.store(false, std::memory_order_relaxed);
+        m_impl->writeFault.store(false, std::memory_order_relaxed);
         m_impl->connected.store(true, std::memory_order_relaxed);
-        if(!m_impl->sendLine("29999|RelayHeartbeat()",false)) {
-            m_impl->stopThreads();
-            m_impl->emitConnection(false);
-            return;
-        }
+        m_impl->sendLine("29999|RelayHeartbeat()",false);
 
         m_impl->recvThread = std::thread([this]() { m_impl->recvLoop(); });
         m_impl->timeoutThread = std::thread([this]() { m_impl->timeoutLoop(); });

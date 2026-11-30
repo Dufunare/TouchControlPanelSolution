@@ -44,6 +44,15 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
     require(screenshot.size()==frame.size() && screenshot.pixelColor(2,2).red()>100,
             "native-sized screenshot omitted local warning");
     if(argc==2)require(widget.grab().save(QString::fromLocal8Bit(argv[1])),"preview save failed");
+    widget.showNoSignal();widget.updateFrame();
+    require(!widget.hasSignal(),"last frame incorrectly reported live");
+    require(widget.saveFrame(screenshotPath),"video loss discarded last image");
+    const QImage frozen(screenshotPath);
+    require(frozen.pixelColor(2,frame.height()-2)!=frame.pixelColor(2,frame.height()-2),
+            "frozen screenshot missing stale banner");
+    require(frozen.pixelColor(2,frame.height()/2)==frame.pixelColor(2,frame.height()/2),
+            "last video frame was blanked");
+    widget.setFrame(frame);widget.updateFrame();require(widget.hasSignal(),"video did not recover");
     widget.setWarningThreshold(20);
     require(!widget.cameraWarningText().contains(QStringLiteral("距离过近")),"widget kept previous warning");
     QThread::msleep(300);widget.updateFrame();

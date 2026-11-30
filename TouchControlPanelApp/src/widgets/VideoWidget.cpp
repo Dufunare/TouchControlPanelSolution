@@ -23,6 +23,7 @@ void VideoWidget::setFrame(const QImage& image)
     // No QWidget calls, queued repaint events or deep copies in this path.
     std::lock_guard<std::mutex> lock(m_frameMutex);
     m_latestFrame=image;
+    m_signalLive=!image.isNull();
     ++m_revision;
 }
 
@@ -33,18 +34,20 @@ void VideoWidget::setFrameFromMat(const cv::Mat& frame)
 
 void VideoWidget::showNoSignal()
 {
-    setFrame(QImage());
+    std::lock_guard<std::mutex> lock(m_frameMutex);
+    m_signalLive=false;
+    ++m_revision; // Retain the last image, explicitly labelled as stale.
 }
 
 void VideoWidget::clearFrame()
 {
-    showNoSignal();
+    setFrame(QImage());
 }
 
 bool VideoWidget::hasSignal() const
 {
     std::lock_guard<std::mutex> lock(m_frameMutex);
-    return !m_latestFrame.isNull();
+    return m_signalLive;
 }
 
 void VideoWidget::updateFrame()
@@ -54,6 +57,7 @@ void VideoWidget::updateFrame()
         std::lock_guard<std::mutex> lock(m_frameMutex);
         if(m_displayRevision==m_revision)return;
         m_displayFrame=m_latestFrame;
+        m_displayLive=m_signalLive;
         m_displayRevision=m_revision;
     }
     rebuildDisplayCache();
@@ -132,15 +136,22 @@ void VideoWidget::paintEvent(QPaintEvent*)
     const QSizeF fitted=m_scaledFrame.deviceIndependentSize();
     painter.drawPixmap(QPointF((width()-fitted.width())/2.0,
                                (height()-fitted.height())/2.0),m_scaledFrame);
+    if(!m_displayLive) {
+        const QRect banner(0,qMax(0,height()-36),width(),36);
+        painter.fillRect(banner,QColor(110,65,0,235));painter.setPen(Qt::white);
+        painter.drawText(banner,Qt::AlignCenter,QStringLiteral("视频中断 · 最后一帧（非实时）"));
+    }
     paintWarning(painter);
 }
 
 bool VideoWidget::saveFrame(const QString& path) const
 {
     QImage snapshot;
+    bool live=false;
     {
         std::lock_guard<std::mutex> lock(m_frameMutex);
         snapshot=m_latestFrame;
+        live=m_signalLive;
     }
     if(snapshot.isNull())return false;
     // Keep native image dimensions while including the current local warning.
@@ -152,7 +163,13 @@ bool VideoWidget::saveFrame(const QString& path) const
     const auto bounds=painter.boundingRect(available,Qt::TextWordWrap,text);
     painter.fillRect(QRect(0,0,snapshot.width(),qMin(snapshot.height(),bounds.height()+12)),
         m_cameraWarning.warning(now)?QColor(145,25,25,235):QColor(20,25,30,220));
-    painter.setPen(Qt::white);painter.drawText(available,Qt::TextWordWrap,text);painter.end();
+    painter.setPen(Qt::white);painter.drawText(available,Qt::TextWordWrap,text);
+    if(!live) {
+        const QRect banner(0,qMax(0,snapshot.height()-36),snapshot.width(),36);
+        painter.fillRect(banner,QColor(110,65,0,235));
+        painter.drawText(banner,Qt::AlignCenter,QStringLiteral("视频中断 · 最后一帧（非实时）"));
+    }
+    painter.end();
     return snapshot.save(path,"PNG");
 }
 

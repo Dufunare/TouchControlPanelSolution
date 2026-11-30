@@ -114,6 +114,7 @@ void RelayStateClient::invalidate(const QString& why) {
     if(wasValid)emit stateInvalidated();
 }
 void RelayStateClient::sendHello() {
+    m_framingFault=false;
     // Fresh 8891 robot_state/relay_status messages must not be held behind
     // delayed ACK/Nagle on a latency-sensitive control feedback socket.
     m_socket.setSocketOption(QAbstractSocket::LowDelayOption,1);
@@ -133,10 +134,12 @@ void RelayStateClient::readIncoming() {
     while(m_socket.bytesAvailable()>0) {
         const QByteArray chunk=m_socket.read(kReadChunk);
         if(chunk.isEmpty())break;
+        if(m_framingFault)continue;
         std::vector<std::string> frames;
         if(!m_codec.feed(chunk.constData(),static_cast<size_t>(chunk.size()),frames)) {
-            invalidate(QStringLiteral("v2 报文长度/缓存非法"));
-            m_socket.abort();return;
+            m_framingFault=true;
+            rejectFrame(QStringLiteral("v2 报文长度/缓存非法，保留连接；协议流需手动恢复"));
+            return;
         }
         for(const auto& frame:frames) {
             handleFrame(QByteArray(frame.data(),static_cast<qsizetype>(frame.size())));
@@ -147,21 +150,31 @@ void RelayStateClient::readIncoming() {
     // but cosmetic status/telemetry text updates happen once per read.
     refreshStatus();
 }
+void RelayStateClient::rejectFrame(const QString& reason) {
+    // Complete bad messages do not destroy framing or the established session.
+    // Fresh valid telemetry on this same connection can recover observation.
+    m_valid=false;m_ready=false;m_stateAge.invalidate();m_relayAge.invalidate();
+    m_snapshot.feedbackValid=false;m_snapshot.relayReady=false;
+    emit cameraObservationReceived({},0);
+    if(orientationProbePending())finishOrientationProbe(reason,true);
+    m_status=reason;emit statusChanged(m_status);emit stateInvalidated();
+    publishReadOnlySnapshot();
+}
 void RelayStateClient::handleFrame(const QByteArray& bytes) {
     QJsonParseError error;
     const auto doc=QJsonDocument::fromJson(bytes,&error);
     if(error.error!=QJsonParseError::NoError||!doc.isObject()) {
-        invalidate(QStringLiteral("v2 JSON 解析失败"));m_socket.abort();return;
+        rejectFrame(QStringLiteral("v2 JSON 解析失败，丢弃本帧"));return;
     }
     const auto o=doc.object();
     if(o.value("v").toInt(-1)!=2||!o.value("type").isString()||
        !o.value("session_id").isString()||!o.value("request_id").isString()) {
-        invalidate(QStringLiteral("v2 消息结构非法"));m_socket.abort();return;
+        rejectFrame(QStringLiteral("v2 消息结构非法，丢弃本帧"));return;
     }
     const QString type=o.value("type").toString(),session=o.value("session_id").toString();
     if(!m_handshaken) {
         if(type!="hello_ack"||o.value("request_id").toString()!="1"||session.isEmpty()) {
-            invalidate(QStringLiteral("v2 握手响应不符"));m_socket.abort();return;
+            rejectFrame(QStringLiteral("v2 握手响应不符"));return;
         }
         m_handshaken=true;m_session=session;++m_sessionEpoch;
         m_snapshot.sessionEstablished=true;m_snapshot.sessionEpoch=m_sessionEpoch;
@@ -169,7 +182,7 @@ void RelayStateClient::handleFrame(const QByteArray& bytes) {
         emit statusChanged(m_status);return;
     }
     if(session!=m_session) {
-        invalidate(QStringLiteral("v2 会话不一致"));m_socket.abort();return;
+        rejectFrame(QStringLiteral("v2 会话不一致，丢弃本帧"));return;
     }
     if((type=="reply" || type=="error") && orientationProbePending() &&
        o.value("request_id").toString()==m_probeId) {
@@ -179,7 +192,7 @@ void RelayStateClient::handleFrame(const QByteArray& bytes) {
     if(type=="relay_status") {
         if(!o.value("relay_ready").isBool()||!o.value("port_29999_connected").isBool()||
            !o.value("port_30003_connected").isBool()||!o.value("port_30004_connected").isBool()) {
-            invalidate(QStringLiteral("v2 中转站状态格式错误"));m_socket.abort();return;
+            rejectFrame(QStringLiteral("v2 中转站状态格式错误，丢弃本帧"));return;
         }
         const auto receivedAt=std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -457,7 +470,7 @@ void RelayStateClient::refreshStatus() {
     if(m_valid&&m_stateAge.isValid()&&m_stateAge.elapsed()>kFreshMs) {
         m_valid=false;emit stateInvalidated();
     }
-    const QString newStatus=hasFreshState()
+    const QString newStatus=m_framingFault ? m_status : hasFreshState()
        ? QStringLiteral("v2 遥测正常（只读，运动锁定）· seq %1").arg(m_sequence)
        : (!m_handshaken ? m_status :
           (!m_ready ? QStringLiteral("v2 在线；中转站未就绪")

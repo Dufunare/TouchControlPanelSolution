@@ -6,7 +6,8 @@
 
 namespace touchpanel::transport {
 // Socket MUST be nonblocking. One deadline covers ALL partial writes, not
-// a fresh timeout per fragment. On false the caller must retire the stream.
+// a fresh timeout per fragment. On false the caller must stop writing to this
+// stream (a command prefix may already be sent); receiving may stay connected.
 inline bool boundedSocketWrite(SOCKET socket, const std::string& bytes, int timeoutMs=100) {
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeoutMs);
     size_t offset=0;

@@ -38,6 +38,8 @@ private:
     void readIncoming();
     void handleFrame(const QByteArray& bytes);
     void invalidate(const QString& reason);
+    void rejectFrame(const QString& reason);
+    bool m_framingFault=false;
     void sendHello();
     void refreshStatus();
     void publishReadOnlySnapshot();

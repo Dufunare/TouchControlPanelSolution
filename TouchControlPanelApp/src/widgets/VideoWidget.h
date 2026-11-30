@@ -39,6 +39,8 @@ protected:
 private:
     mutable std::mutex m_frameMutex;
     QImage m_latestFrame;
+    bool m_signalLive=false;
+    bool m_displayLive=false;
     std::uint64_t m_revision=0;
     QImage m_displayFrame;
     std::uint64_t m_displayRevision=0;
