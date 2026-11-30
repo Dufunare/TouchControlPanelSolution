@@ -95,6 +95,33 @@ int main(int argc,char** argv) {
         require(live.stateSeq==1 && live.tcpPose[0]==10 && live.feedbackValid &&
                 live.actualQuaternionValid && live.actualQuaternion[0]==1,
                 "published state and quaternion");
+        require(!live.relayMotionStatusSeen && touchpanel::relayMotionPermitsClutch(live),
+                "legacy relay compatibility");
+        auto status=[&](bool ready,bool pending,int epoch){
+            return frame({{"type","relay_status"},{"relay_ready",true},
+                {"port_29999_connected",true},{"port_30003_connected",true},
+                {"port_30004_connected",true},{"motion_ready",ready},
+                {"motion_stop_pending",pending},{"motion_stop_epoch",QString::number(epoch)},
+                {"motion_block_reason",ready?"":"waiting for idle"}});
+        };
+        require(socket->write(status(false,true,1))>0,"stop state");
+        socket->flush();
+        require(waitFor([&]{auto s=worker.client->snapshot();
+            return s.relayMotionStatusSeen && s.relayMotionStopPending &&
+                !touchpanel::relayMotionPermitsClutch(s);}),"stop status missing");
+        require(socket->write(status(true,false,1))>0,"ready state");
+        socket->flush();
+        require(waitFor([&]{return touchpanel::relayMotionPermitsClutch(worker.client->snapshot());}),
+                "ready status missing");
+        const auto readyState=worker.client->snapshot();
+        require(!touchpanel::relayMotionPermitsClutch(readyState,true,1) &&
+                touchpanel::relayMotionPermitsClutch(readyState,true,0),
+                "stale pre-stop epoch could rearm");
+        require(socket->write(relay)>0,"incomplete extension");
+        socket->flush();
+        require(waitFor([&]{auto s=worker.client->snapshot();
+            return s.relayMotionStatusSeen && !touchpanel::relayMotionPermitsClutch(s);}),
+            "missing extension after advertisement must not rearm");
         // Deliberately block the GUI/main event loop. Worker must still
         // expire stale telemetry and signal invalidation while it is blocked.
         const auto before=worker.invalidations.load();
