@@ -58,6 +58,9 @@
     <ClInclude Include="src\DeviceStateQt.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\shared\CameraRebound.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\widgets\GLCoordinateWidget.h">
       <Filter>Header Files</Filter>
     </ClInclude>

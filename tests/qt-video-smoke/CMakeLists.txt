@@ -40,3 +40,11 @@ add_executable(camera_warning_smoke camera_warning_smoke.cpp
     "${APP}/widgets/VideoWidget.cpp")
 target_include_directories(camera_warning_smoke PRIVATE "${APP}")
 target_link_libraries(camera_warning_smoke PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+
+add_executable(camera_rebound_controller_smoke camera_rebound_controller_smoke.cpp
+    "${APP}/DeviceController.cpp" "${APP}/DeviceController.h"
+    "${APP}/RelayStateClient.cpp" "${APP}/RelayStateClient.h")
+target_include_directories(camera_rebound_controller_smoke PRIVATE "${APP}"
+    "${CMAKE_CURRENT_LIST_DIR}/../../ControlBackend/include"
+    "${CMAKE_CURRENT_LIST_DIR}/../../shared")
+target_link_libraries(camera_rebound_controller_smoke PRIVATE Qt6::Core Qt6::Network)

@@ -29,3 +29,9 @@ jobs:
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a /tmp/qt-video-build/qt_video_smoke
       - name: Run local independent telemetry watchdog smoke
         run: /tmp/qt-video-build/qt_control_thread_smoke
+      - name: Run camera observation and rebound controller regressions
+        run: |
+          QT_QPA_PLATFORM=offscreen /tmp/qt-video-build/camera_warning_smoke
+          for scenario in normal six-axis missing-ack workspace send-fail cancel telemetry-loss stall; do
+            /tmp/qt-video-build/camera_rebound_controller_smoke "$scenario" || exit 1
+          done

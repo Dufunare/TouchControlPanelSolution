@@ -18,6 +18,8 @@
 #include "FixedAxisServoP.h"
 #include "ServoPFlowGuard.h"
 #include "ServoPFollowMetrics.h"
+#include "CameraRebound.h"
+#include "widgets/CameraWarningState.h"
 
 #define DEVICE_CONTROLLER_POLL_INTERVAL_MS 33 // 仅 UI 约30FPS；OpenHaptics 采样保持独立高频调度
 #define DEVICE_CONTROLLER_MOTION_INTERVAL_MS 33 // 33ms 为机械臂官方文档推荐的远程控制发送频率
@@ -42,6 +44,8 @@ public:
     void setManualPreviewMapping(const touchpanel::teleop::ManualAxisMap& mapping);
 
 public slots:
+    void setCameraReboundSettings(bool enabled,double thresholdMm,double distanceMm);
+    void receiveCameraObservation(const QJsonObject& observation,qint64 receivedAtMs);
     void invalidateTeleopBaseline();
     void onRelayStateInvalidated();
     void checkTouchCalibration();
@@ -98,6 +102,13 @@ private slots:
     void haltRealMotion(const QString& cause);
 
 private:
+    void runCameraReboundTick(qint64 tickMs);
+    touchpanel::teleop::CameraRebound m_cameraRebound;
+    CameraWarningState m_cameraDistance;
+    bool m_cameraReboundEnabled=true;
+    bool m_reboundSixAxis=false;
+    double m_cameraReboundDistanceMm=10.0;
+    QString m_cameraFrame,m_consumedCameraFrame;
     void startServoP(bool sixAxis);
     RelayStateClient* m_relayStateClient = nullptr;
     touchpanel::teleop::Calibration m_calibration{};

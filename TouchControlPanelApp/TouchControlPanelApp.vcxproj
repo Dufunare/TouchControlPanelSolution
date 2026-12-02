@@ -127,6 +127,7 @@
     <ClInclude Include="resource.h" />
     <ClInclude Include="src\widgets\VideoWidget.h" />
     <ClInclude Include="src\widgets\CameraWarningState.h" />
+    <ClInclude Include="..\shared\CameraRebound.h" />
     <QtMoc Include="src\DeviceController.h" />
     <QtMoc Include="src\RelayStateClient.h" />
     <QtMoc Include="src\RelayVideoClient.h" />

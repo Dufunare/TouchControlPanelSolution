@@ -4,7 +4,7 @@
 #include <chrono>
 #include <cmath>
 
-// GUI-only observation policy; never authorizes motion. All timing is local
+// Observation validation/display policy; never authorizes motion by itself. All timing is local
 // steady time plus the relay-reported age, including cross-thread queue delay.
 class CameraWarningState {
 public:
@@ -74,6 +74,11 @@ public:
         if(fresh(now)&&m_gap<=m_threshold)m_warningUntil=now+2000;
     }
     bool fresh(qint64 now) const {return m_valid && now>=m_sampleAt && now-m_sampleAt<=250;}
+    // Automatic retreat uses only LIVE optical depth, strictly below the
+    // threshold. Neither the two-second banner nor stationary memory qualifies.
+    bool liveDepthBelowThreshold(qint64 now) const {
+        return m_depthMode && fresh(now) && m_gap<m_threshold;
+    }
     // Relay status heartbeat is 200 ms. Allow a small receive jitter for
     // historical display only; fresh metric depth still expires at 250 ms.
     bool held(qint64 now) const {return m_held && now>=m_heldAt && now-m_heldAt<=500;}
@@ -95,7 +100,7 @@ public:
             (m_depthMode?QStringLiteral("估计深度过近"):QStringLiteral("距离过近")):
             QStringLiteral("近期过近提示")):QStringLiteral("仅观察");
         const QString type=m_depthMode?QStringLiteral("深度阈值"):QStringLiteral("警示阈值");
-        QString display=QStringLiteral("%1 · %2\n%3 %4 mm · 仅视觉参考，不触发自动运动")
+        QString display=QStringLiteral("%1 · %2\n%3 %4 mm · 视觉估计；自动回弹状态见控制面板")
             .arg(state,distance,type).arg(m_threshold,0,'f',1);
         if(m_depthMode && m_attempts>0 && (fresh(now)||!m_valid)){
             const QString fit=m_fitMethod=="local_scale"?QStringLiteral("局部尺度"):

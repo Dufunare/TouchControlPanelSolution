@@ -17,6 +17,7 @@ on:
       - 'shared/ManualTeleop.h'
       - 'shared/RelativeServoP.h'
       - 'shared/FixedAxisServoP.h'
+      - 'shared/CameraRebound.h'
       - 'shared/ServoPClutchTypes.h'
       - 'shared/ServoPWorkspace.h'
       - 'shared/ServoPFlowGuard.h'
@@ -65,6 +66,8 @@ jobs:
         run: g++ -std=c++17 -Wall -Wextra -Werror -pedantic tests/teleop_execution_policy_tests.cpp -o /tmp/execution_policy_test
       - name: Run tests
         run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic tests/camera_rebound_tests.cpp -o /tmp/camera_rebound_test
+          /tmp/camera_rebound_test
           /tmp/teleop_geometry_test
           /tmp/relay_v2_test
           /tmp/telemetry_test

@@ -205,14 +205,14 @@ MainWindow::MainWindow(QWidget* parent)
     warningThreshold->setSingleStep(1.0);
     warningThreshold->setSuffix(QStringLiteral(" mm"));
     warningThreshold->setKeyboardTracking(false);
-    warningThreshold->setToolTip(QStringLiteral("无标记运动测距比较估计光轴深度（不是外壳间隙）；旧棋盘格观测比较原间隙。小于或等于阈值时提示。按 Enter 或离开输入框生效，仅视觉参考，不控制机械臂。"));
+    warningThreshold->setToolTip(QStringLiteral("比较估计光轴深度（不是外壳间隙）。小于阈值且已启用自动回弹时，在 ServoP 操作中沿基座 +Z 回弹。无效/过期/历史值不会触发。按 Enter 或离开输入框生效。"));
     QSettings warningSettings(QStringLiteral("TouchControlPanel"),QStringLiteral("TouchControlPanel"));
     const double savedThreshold=CameraWarningState::checkedThreshold(
         warningSettings.value(QStringLiteral("camera/warningThresholdMm"),30.0).toDouble());
     warningThreshold->setValue(savedThreshold);
     m_videoWidget->setWarningThreshold(savedThreshold);
     auto* warningReset=new QPushButton(QStringLiteral("恢复 30 mm"),videoPanel);
-    warningTools->addWidget(new QLabel(QStringLiteral("距离警示阈值"),videoPanel));
+    warningTools->addWidget(new QLabel(QStringLiteral("深度阈值"),videoPanel));
     warningTools->addWidget(warningThreshold);
     warningTools->addWidget(warningReset);
     warningTools->addStretch(1);
@@ -223,6 +223,37 @@ MainWindow::MainWindow(QWidget* parent)
             .setValue(QStringLiteral("camera/warningThresholdMm"),value);
     });
     connect(warningReset,&QPushButton::clicked,this,[warningThreshold]{warningThreshold->setValue(30.0);});
+    auto* reboundTools=new QHBoxLayout();
+    auto* reboundEnabled=new QCheckBox(QStringLiteral("自动 +Z 回弹（ServoP）"),videoPanel);
+    reboundEnabled->setObjectName(QStringLiteral("cameraReboundEnabled"));
+    reboundEnabled->setChecked(warningSettings.value(QStringLiteral("camera/reboundEnabled"),true).toBool());
+    auto* reboundDistance=new QDoubleSpinBox(videoPanel);
+    reboundDistance->setObjectName(QStringLiteral("cameraReboundDistanceMm"));
+    reboundDistance->setRange(1.0,100.0);reboundDistance->setDecimals(1);
+    reboundDistance->setSuffix(QStringLiteral(" mm"));reboundDistance->setKeyboardTracking(false);
+    const double savedDistance=warningSettings.value(QStringLiteral("camera/reboundDistanceMm"),10.0).toDouble();
+    reboundDistance->setValue(touchpanel::teleop::CameraRebound::validDistance(savedDistance)?savedDistance:10.0);
+    reboundEnabled->setToolTip(QStringLiteral("仅在已启动 ServoP 且按住 Button1 操作时触发。要求 User=0/Tool=0。回弹期间不跟随 Touch、不主动断线；完成后松开再按。回弹期间取消勾选将请求停止并退出本次遥控。"));
+    reboundDistance->setToolTip(QStringLiteral("从确认停稳后的实测位置沿基座 +Z 上抬，保持 X/Y/姿态。目标推进上限 10 mm/s，不等于实测速度；修改距离对下一次回弹生效。"));
+    reboundTools->addWidget(reboundEnabled);
+    reboundTools->addWidget(new QLabel(QStringLiteral("回弹距离"),videoPanel));
+    reboundTools->addWidget(reboundDistance);reboundTools->addStretch(1);
+    videoLayout->addLayout(reboundTools);
+    auto applyRebound=[this,warningThreshold,reboundEnabled,reboundDistance]{
+        const bool enabled=reboundEnabled->isChecked();
+        const double threshold=warningThreshold->value(),distance=reboundDistance->value();
+        QSettings settings(QStringLiteral("TouchControlPanel"),QStringLiteral("TouchControlPanel"));
+        settings.setValue(QStringLiteral("camera/reboundEnabled"),enabled);
+        settings.setValue(QStringLiteral("camera/reboundDistanceMm"),distance);
+        QMetaObject::invokeMethod(m_controller,[controller=m_controller,enabled,threshold,distance]{
+            controller->setCameraReboundSettings(enabled,threshold,distance);
+        },Qt::QueuedConnection);
+    };
+    connect(warningThreshold,qOverload<double>(&QDoubleSpinBox::valueChanged),this,applyRebound);
+    connect(reboundDistance,qOverload<double>(&QDoubleSpinBox::valueChanged),this,applyRebound);
+    connect(reboundEnabled,&QCheckBox::toggled,this,applyRebound);
+    // Constructor still owns the controller; initialize before moving it.
+    m_controller->setCameraReboundSettings(reboundEnabled->isChecked(),savedThreshold,reboundDistance->value());
     videoLayout->addWidget(videoState);
     videoLayout->addWidget(m_videoWidget,1);
     videoStop->setEnabled(false);

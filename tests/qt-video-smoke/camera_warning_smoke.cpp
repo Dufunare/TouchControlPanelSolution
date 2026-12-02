@@ -34,10 +34,16 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
         {"distance_kind","optical_axis_depth"},{"depth_mm",24.0},{"support_points",8},{"age_ms",0.0}};
     state.receive(depth,7000,7000);
     require(state.fresh(7000)&&state.warning(7000),"supported optical depth threshold");
+    require(state.liveDepthBelowThreshold(7000),"live optical depth not usable for trigger");
+    state.setThreshold(24,7000);
+    require(!state.liveDepthBelowThreshold(7000),"rebound threshold must be strict");
+    state.setThreshold(30,7000);
+    require(!state.liveDepthBelowThreshold(7251),"two-second banner used as live trigger");
     require(state.text(7000).contains(QStringLiteral("光轴深度"))&&
             !state.text(7000).contains(QStringLiteral("估计间隙")),"depth mislabeled as clearance");
     depth["support_points"]=2;state.receive(depth,7100,7100);
     require(!state.fresh(7100),"unsupported close point accepted");
+    require(!state.liveDepthBelowThreshold(7100),"weak optical depth triggered motion");
     depth["valid"]=false;depth["reason"]="waiting_for_axial_baseline";depth.remove("depth_mm");
     state.receive(depth,7200,7200);
     require(state.text(7200).contains(QStringLiteral("轴向实际位移")),"unknown reason hidden");
@@ -51,6 +57,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);try{
         {"held_depth_mm",24.0},{"held_age_ms",3000.0},{"support_points",8},{"age_ms",10.0}};
     state.receive(history,8000,8000);
     require(state.held(8000)&&!state.fresh(8000)&&!state.warning(8000),"historical data treated as live");
+    require(!state.liveDepthBelowThreshold(8000),"stationary memory triggered motion");
     require(state.text(8000).contains(QStringLiteral("停稳记忆"))&&
             state.text(8000).contains(QStringLiteral("24.0"))&&
             state.text(8000).contains(QStringLiteral("非实时")),"history label or value missing");

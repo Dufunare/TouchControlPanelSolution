@@ -127,8 +127,31 @@ DeviceController::DeviceController(
 void DeviceController::setRelayStateClient(RelayStateClient* client)
 {
     m_relayStateClient = client;
+    if(client)connect(client,&RelayStateClient::cameraObservationReceived,
+                       this,&DeviceController::receiveCameraObservation);
     if(client)connect(client,&RelayStateClient::orientationProbeFinished,
                        this,&DeviceController::backendMessageChanged);
+}
+
+void DeviceController::setCameraReboundSettings(bool enabled,double thresholdMm,double distanceMm)
+{
+    if(!touchpanel::teleop::CameraRebound::validDistance(distanceMm))return;
+    m_cameraReboundEnabled=enabled;
+    m_cameraReboundDistanceMm=distanceMm;
+    m_cameraDistance.setThreshold(thresholdMm,CameraWarningState::nowMs());
+    if(!enabled && m_cameraRebound.active())
+        haltRealMotion(QStringLiteral("操作员关闭自动回弹"));
+}
+
+void DeviceController::receiveCameraObservation(const QJsonObject& observation,qint64 receivedAtMs)
+{
+    m_cameraDistance.receive(observation,receivedAtMs,CameraWarningState::nowMs());
+    // Relay emits frame_seq as a decimal string. Do not reuse the same image
+    // after a rebound, including repeated status heartbeats carrying it.
+    bool ok=false;
+    const auto frame=observation.value("frame_seq").toString();
+    const auto seq=frame.toULongLong(&ok);
+    m_cameraFrame=ok&&seq>0?QString::number(seq):QString{};
 }
 
 bool DeviceController::realMotionActive() const
@@ -170,6 +193,8 @@ void DeviceController::applyPreviewCalibration(const touchpanel::teleop::Calibra
 
 void DeviceController::onRelayStateInvalidated()
 {
+    m_cameraDistance.receive({},0,CameraWarningState::nowMs());
+    m_cameraFrame.clear();m_consumedCameraFrame.clear();
     m_orientationAudit.clear();
     m_singleStepVerified=false;
     if(m_realMode!=RealMode::None)
@@ -350,6 +375,7 @@ void DeviceController::clearRobotError()
 
 void DeviceController::emergencyStopRobot()
 {
+    m_cameraRebound.reset();
     // Never permit the 33ms servo timer to re-issue motion after E-stop.
     if(m_realMode==RealMode::CartesianServoP)
         m_pollTimer.setInterval(DEVICE_CONTROLLER_POLL_INTERVAL_MS);
@@ -806,6 +832,14 @@ void DeviceController::confirmSingleStep()
 
 QString DeviceController::servoPWorkspaceStatus() const
 {
+    if(m_cameraRebound.active()) {
+        using Phase=touchpanel::teleop::CameraRebound::Phase;
+        if(m_cameraRebound.phase()==Phase::Stopping)
+            return QStringLiteral("自动回弹：已停发 Touch 目标，等待停止确认；保持连接");
+        if(m_cameraRebound.phase()==Phase::Lifting)
+            return QStringLiteral("自动回弹：沿基座 +Z 上抬，Touch 暂停；保持连接");
+        return QStringLiteral("自动回弹：等待到位和停稳确认；完成后松开再按 Button1");
+    }
     if(!m_relayStateClient || !m_relayStateClient->hasFreshState())
         return QStringLiteral("工作空间：等待 8891 有效反馈");
     const auto s=m_relayStateClient->snapshot();
@@ -936,6 +970,9 @@ void DeviceController::startServoP(bool sixAxis)
         return;
     }
     m_cartesianServoP.reset();
+    m_cameraRebound.reset();
+    m_cameraDistance.receive({},0,CameraWarningState::nowMs());
+    m_cameraFrame.clear();m_consumedCameraFrame.clear();
     if(sixAxis && !m_cartesianServoP.configureSixAxis(s.tcpPose)) {
         emit backendMessageChanged(QStringLiteral("[ROTATION START BLOCKED] 初始姿态无效或接近欧拉角奇异"));
         return;
@@ -1042,6 +1079,14 @@ void DeviceController::startContinuousServo()
 void DeviceController::handleRobotOperation(const QString& operation,bool success,
                                            const QString& detail)
 {
+    if(operation==QStringLiteral("ResetRobot") && m_cameraRebound.active()) {
+        const auto observed=m_relayStateClient?m_relayStateClient->snapshot():touchpanel::RobotSnapshot{};
+        if(!success || observed.sessionEpoch!=m_motionSession ||
+           !touchpanel::teleop::continuousTelemetryAgesHealthy(observed) ||
+           !m_cameraRebound.acknowledgeStop(observed.stateSeq))
+            haltRealMotion(QStringLiteral("自动回弹停止确认失败：")+detail);
+        return;
+    }
     // Ignore benign unsolicited ServoJ success echoes in the transport.
     // Explicit errors from the motion controller are always fatal for the
     // current continuous session; never continue on an ErrorID != 0.
@@ -1225,12 +1270,95 @@ void DeviceController::monitorSingleStep()
         .arg(s.stateSeq));
 }
 
+void DeviceController::runCameraReboundTick(qint64 tickMs)
+{
+    using namespace touchpanel::teleop;
+    const auto robot=m_relayStateClient?m_relayStateClient->snapshot():touchpanel::RobotSnapshot{};
+    const auto st=m_backend?m_backend->latestState():touchpanel::DeviceState{};
+    if(!m_backend || !m_backend->isRunning() || !m_robotBackend ||
+       !m_robotBackend->isTransitConnected() || !m_relayStateClient ||
+       !m_relayStateClient->hasFreshState() || !continuousTelemetryAgesHealthy(robot) ||
+       !robot.feedbackSeen || robot.stateSeq==0 || robot.sessionEpoch!=m_motionSession ||
+       robot.userIndex!=0 || robot.toolIndex!=0 || !robot.enabled || robot.error ||
+       robot.dragging || robot.jogging || robot.paused ||
+       (robot.robotMode!=5 && robot.robotMode!=7) ||
+       !touchpanel::finiteSix(robot.tcpVelocity) || !touchpanel::finiteSix(robot.jointVelocity) ||
+       !st.schedulerRunning || !st.deviceCalibrated ||
+       st.calibrationEpoch!=m_clutchCalibrationEpoch || tickMs<=0 || tickMs>100) {
+        haltRealMotion(QStringLiteral("自动回弹：反馈、连接、Touch 或控制周期失效"));return;
+    }
+    if(!st.valid || st.sampleCounter<=m_lastTouchSampleCounter) {
+        if(++m_staleTouchTicks>=3)
+            haltRealMotion(QStringLiteral("自动回弹：Touch 采样失效"));
+        return;
+    }
+    m_staleTouchTicks=0;m_lastTouchSampleCounter=st.sampleCounter;
+    m_servoPLastReleaseCounter=st.button1ReleaseCounter;
+    Mat3 measured=identity();
+    if(m_reboundSixAxis &&
+       (!checkServoP6DFeedback(robot,m_motionSession,measured).ok() ||
+        m_orientationAudit.hasZyxMismatch(robot.sessionEpoch) ||
+        !st.orientationValid || !properRotation(st.rotationMatrix))) {
+        haltRealMotion(QStringLiteral("自动回弹：六维反馈保护未通过"));return;
+    }
+    const auto phase=m_cameraRebound.phase();
+    if(phase==CameraRebound::Phase::Lifting || phase==CameraRebound::Phase::Finishing) {
+        // Lock the measured post-stop orientation for the entire retreat.
+        const auto& anchor=m_cameraRebound.goal();
+        for(int i=3;i<6;++i)if(std::abs(std::remainder(robot.tcpPose[i]-anchor[i],360.0))>
+                                      (m_reboundSixAxis?1.0:8.0)) {
+            haltRealMotion(QStringLiteral("自动回弹：锁定姿态跟踪异常"));return;
+        }
+    }
+    const auto result=m_cameraRebound.tick(robot.tcpPose,servoPMeasuredIdle(robot),
+        robot.stateSeq,CameraWarningState::nowMs(),tickMs);
+    using Action=CameraRebound::Action;
+    if(result.action==Action::Fault) {
+        haltRealMotion(QStringLiteral("自动回弹失败：")+QString::fromLatin1(result.reason));
+    } else if(result.action==Action::Stop) {
+        m_robotBackend->requestControlledStop();
+    } else if(result.action==Action::Send) {
+        if(m_reboundSixAxis && !servoP6DCandidateAllowed(result.target,
+               m_cameraRebound.lastTarget(),robot.tcpPose,measured)) {
+            haltRealMotion(QStringLiteral("自动回弹：六维目标保护未通过"));return;
+        }
+        const auto sent=m_robotBackend->sendServoCartesianTarget(result.target);
+        if(sent.code!=touchpanel::CommunicationBackend::ServoPSendCode::Sent ||
+           !m_cameraRebound.acknowledgeSent(result.target)) {
+            haltRealMotion(QStringLiteral("自动回弹：目标发送/提交失败"));return;
+        }
+        m_motionCommandSent=true;
+    } else if(result.action==Action::Complete) {
+        m_cartesianServoP.reset();
+        if(m_reboundSixAxis && !m_cartesianServoP.configureSixAxis(robot.tcpPose)) {
+            haltRealMotion(QStringLiteral("自动回弹后姿态无法重新初始化"));return;
+        }
+        m_motionCommandSent=false;m_servoPHasTarget=false;
+        m_servoPTrackingHolding=false;m_servoPFeedbackHolding=false;
+        m_servoPTrackingHoldTimer.invalidate();m_servoPReleaseTimer.invalidate();
+        m_rotationLagTimer.invalidate();
+        m_lastServoPCartesianTarget=robot.tcpPose;
+        m_cameraDistance.receive({},0,CameraWarningState::nowMs());
+        m_cameraFrame.clear();
+        invalidateTeleopBaseline();
+        // Keep CartesianServoP mode, timer, Touch scheduler and all transports.
+        // FixedAxisServoP now requires release + new press to capture BOTH ends.
+        emit backendMessageChanged(QStringLiteral(
+            "[CAMERA REBOUND COMPLETE] 已回弹并确认停稳；连接与遥控模式保持。"
+            "松开 Button1，待就绪后重新按下即可继续。"));
+    }
+}
+
 void DeviceController::runServoPTick()
 {
     const qint64 actualGapMs=m_servoPTickTimer.isValid()?
         m_servoPTickTimer.restart():DEVICE_CONTROLLER_MOTION_INTERVAL_MS;
     if(!m_servoPTickTimer.isValid())m_servoPTickTimer.start();
     m_servoPMaxTickGapMs=std::max(m_servoPMaxTickGapMs,actualGapMs);
+    if(m_cameraRebound.active()) {
+        runCameraReboundTick(actualGapMs);
+        return; // Never evaluate or send a Touch target during retreat.
+    }
     const bool touchRunning=m_backend && m_backend->isRunning();
     const bool legacyConnected=m_robotBackend && m_robotBackend->isTransitConnected();
     const bool feedbackFresh=m_relayStateClient && m_relayStateClient->hasFreshState();
@@ -1470,6 +1598,31 @@ void DeviceController::runServoPTick()
        (m_cartesianServoP.releaseStopPending() || !idle)) {
         haltRealMotion(QStringLiteral(
             "ServoP：松手后 1.5 秒内未确认停止应答/实际停稳"));
+        return;
+    }
+    if(m_cameraReboundEnabled && st.button1Pressed && !releaseObserved &&
+       m_cartesianServoP.phase()==touchpanel::teleop::ServoPPhase::Active &&
+       !m_cameraFrame.isEmpty() && m_cameraFrame!=m_consumedCameraFrame &&
+       m_cameraDistance.liveDepthBelowThreshold(CameraWarningState::nowMs())) {
+        if(robot.userIndex!=0 || robot.toolIndex!=0) {
+            haltRealMotion(QStringLiteral("自动 +Z 回弹要求 User=0/Tool=0，未发送回弹目标"));
+            return;
+        }
+        m_reboundSixAxis=sixAxis;
+        if(!m_cameraRebound.begin(m_cameraReboundDistanceMm,CameraWarningState::nowMs(),robot.stateSeq)) {
+            haltRealMotion(QStringLiteral("自动回弹初始化失败"));return;
+        }
+        m_consumedCameraFrame=m_cameraFrame;
+        m_cartesianServoP.reset(); // Discard all previous anchors/unsent intent.
+        m_servoPHasTarget=false;m_servoPTrackingHolding=false;
+        m_rotationLagTimer.invalidate();
+        // A stop is now in flight; fail-stop/cancel must not clear it silently.
+        m_motionCommandSent=true;
+        m_robotBackend->requestControlledStop();
+        emit backendMessageChanged(QStringLiteral(
+            "[CAMERA REBOUND START] 实时深度小于 %1 mm；停止 Touch 跟随，"
+            "确认停稳后沿基座 +Z 回弹 %2 mm。连接保持，回弹后松开再按 Button1。")
+            .arg(m_cameraDistance.threshold(),0,'f',1).arg(m_cameraReboundDistanceMm,0,'f',1));
         return;
     }
     const auto outcome=m_cartesianServoP.tick(
@@ -2032,6 +2185,7 @@ void DeviceController::runContinuousTick()
 
 void DeviceController::haltRealMotion(const QString& cause)
 {
+    m_cameraRebound.reset();
     const bool sent=m_motionCommandSent;
     if(m_realMode==RealMode::CartesianServoP)
         m_pollTimer.setInterval(DEVICE_CONTROLLER_POLL_INTERVAL_MS);
