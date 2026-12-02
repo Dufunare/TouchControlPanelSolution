@@ -101,6 +101,40 @@ int main(int argc,char** argv) {
             }
             return false;
         }),"VIDEO_START subscription");
+        QMetaObject::invokeMethod(worker.client,[client=worker.client]{
+            client->setFeatureOverlayEnabled(false);
+        },Qt::QueuedConnection);
+        require(waitFor([&]{
+            while(relay.hasPendingDatagrams())
+                if(relay.receiveDatagram().data()=="VIDEO_START_PLAIN")return true;
+            return false;
+        }),"feature overlay disable must update live subscription");
+        QMetaObject::invokeMethod(worker.client,[client=worker.client]{
+            client->setFeatureOverlayEnabled(true);
+        },Qt::QueuedConnection);
+        require(waitFor([&]{
+            while(relay.hasPendingDatagrams())
+                if(relay.receiveDatagram().data()=="VIDEO_START")return true;
+            return false;
+        }),"feature overlay enable must update live subscription");
+        QMetaObject::invokeMethod(worker.client,[client=worker.client]{
+            client->setFeatureOverlayEnabled(false);
+        },Qt::QueuedConnection);
+        require(waitFor([&]{
+            while(relay.hasPendingDatagrams())
+                if(relay.receiveDatagram().data()=="VIDEO_START_PLAIN")return true;
+            return false;
+        }),"overlay off command");
+        // The periodic subscription refresh must keep the relay in plain
+        // mode and must reuse the same UDP endpoint.
+        require(waitFor([&]{
+            while(relay.hasPendingDatagrams()) {
+                const auto d=relay.receiveDatagram();
+                if(d.data()=="VIDEO_START_PLAIN" &&
+                   d.senderPort()==subscribe.senderPort())return true;
+            }
+            return false;
+        },2800),"heartbeat reset the overlay or reconnected");
         QImage source(640,480,QImage::Format_RGB32);source.fill(Qt::green);
         QByteArray jpeg;QBuffer buffer(&jpeg);
         require(buffer.open(QIODevice::WriteOnly)&&source.save(&buffer,"JPEG"),"JPEG plugin");

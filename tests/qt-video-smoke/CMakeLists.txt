@@ -41,6 +41,11 @@ add_executable(camera_warning_smoke camera_warning_smoke.cpp
 target_include_directories(camera_warning_smoke PRIVATE "${APP}")
 target_link_libraries(camera_warning_smoke PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
 
+add_executable(video_subscription_smoke video_subscription_smoke.cpp
+    "${APP}/RelayVideoClient.cpp" "${APP}/RelayVideoClient.h")
+target_include_directories(video_subscription_smoke PRIVATE "${APP}")
+target_link_libraries(video_subscription_smoke PRIVATE Qt6::Core Qt6::Gui Qt6::Network)
+
 add_executable(camera_rebound_controller_smoke camera_rebound_controller_smoke.cpp
     "${APP}/DeviceController.cpp" "${APP}/DeviceController.h"
     "${APP}/RelayStateClient.cpp" "${APP}/RelayStateClient.h")

@@ -29,6 +29,8 @@ jobs:
         run: LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a /tmp/qt-video-build/qt_video_smoke
       - name: Run local independent telemetry watchdog smoke
         run: /tmp/qt-video-build/qt_control_thread_smoke
+      - name: Check live feature overlay switching and heartbeat
+        run: /tmp/qt-video-build/video_subscription_smoke
       - name: Run camera observation and rebound controller regressions
         run: |
           QT_QPA_PLATFORM=offscreen /tmp/qt-video-build/camera_warning_smoke

@@ -19,6 +19,7 @@ public:
 
     void start(const QString& relayHost, quint16 relayPort = 8886);
     void stop();
+    void setFeatureOverlayEnabled(bool enabled);
     bool isActive() const { return m_active; }
 
 signals:
@@ -44,6 +45,7 @@ private:
     QElapsedTimer m_lastDecodeAttempt;
     QElapsedTimer m_fpsWindow;
     bool m_active = false;
+    bool m_featureOverlayEnabled = true;
     bool m_receiving = false;
     bool m_timeoutReported = false;
     int m_framesInWindow = 0;

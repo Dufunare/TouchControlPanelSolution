@@ -91,11 +91,20 @@ void RelayVideoClient::start(const QString& relayHost, quint16 relayPort)
 void RelayVideoClient::sendHeartbeat()
 {
     if (!m_active) return;
-    const QByteArray command("VIDEO_START");
+    const QByteArray command=m_featureOverlayEnabled
+        ? QByteArray("VIDEO_START") : QByteArray("VIDEO_START_PLAIN");
     const qint64 bytes = m_socket.writeDatagram(command, m_relayAddress, m_relayPort);
     if (bytes != command.size()) {
         emit message(QStringLiteral("VIDEO_START 发送失败：%1").arg(m_socket.errorString()));
     }
+}
+
+void RelayVideoClient::setFeatureOverlayEnabled(bool enabled)
+{
+    m_featureOverlayEnabled=enabled;
+    // Apply immediately using the same subscription socket and endpoint;
+    // later heartbeats retain this choice without restarting the camera.
+    if(m_active)sendHeartbeat();
 }
 
 void RelayVideoClient::stop()

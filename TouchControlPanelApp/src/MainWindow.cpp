@@ -176,6 +176,11 @@ MainWindow::MainWindow(QWidget* parent)
     auto* videoStop=new QPushButton(QStringLiteral("停止"),videoPanel);
     auto* videoSnapshot=new QPushButton(QStringLiteral("截图"),videoPanel);
     auto* videoMirror=new QCheckBox(QStringLiteral("镜像"),videoPanel);
+    auto* featureOverlay=new QCheckBox(QStringLiteral("显示角点和直线"),videoPanel);
+    featureOverlay->setObjectName(QStringLiteral("videoFeatureOverlay"));
+    QSettings videoSettings(QStringLiteral("TouchControlPanel"),QStringLiteral("TouchControlPanel"));
+    featureOverlay->setChecked(videoSettings.value(QStringLiteral("camera/featureOverlay"),true).toBool());
+    featureOverlay->setToolTip(QStringLiteral("控制中转站的视频角点、直线检测和画面标记；深度估计和自动回弹仍正常工作。"));
     auto* show3D=new QCheckBox(QStringLiteral("3D 预览"),videoPanel);
     show3D->setChecked(true);
     show3D->setToolTip(QStringLiteral("仅控制显示；隐藏 3D 可减少绘制负载，不影响实体控制"));
@@ -190,6 +195,7 @@ MainWindow::MainWindow(QWidget* parent)
     videoTools->addStretch(1);
     auto* videoOptions=new QHBoxLayout();
     videoOptions->addWidget(videoMirror);
+    videoOptions->addWidget(featureOverlay);
     videoOptions->addWidget(show3D);
     videoOptions->addWidget(videoPort);
     videoOptions->addStretch(1);
@@ -197,6 +203,16 @@ MainWindow::MainWindow(QWidget* parent)
     videoState->setWordWrap(true);
     videoLayout->addLayout(videoTools);
     videoLayout->addLayout(videoOptions);
+    connect(featureOverlay,&QCheckBox::toggled,this,[this](bool enabled){
+        QSettings(QStringLiteral("TouchControlPanel"),QStringLiteral("TouchControlPanel"))
+            .setValue(QStringLiteral("camera/featureOverlay"),enabled);
+        QMetaObject::invokeMethod(m_videoClient,[client=m_videoClient,enabled]{
+            client->setFeatureOverlayEnabled(enabled);
+        },Qt::QueuedConnection);
+    });
+    QMetaObject::invokeMethod(m_videoClient,[client=m_videoClient,enabled=featureOverlay->isChecked()]{
+        client->setFeatureOverlayEnabled(enabled);
+    },Qt::QueuedConnection);
     auto* warningTools=new QHBoxLayout();
     auto* warningThreshold=new QDoubleSpinBox(videoPanel);
     warningThreshold->setObjectName(QStringLiteral("cameraWarningThresholdMm"));
